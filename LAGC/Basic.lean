@@ -283,33 +283,46 @@ abbrev TypedSExpr τ := { se : SExpr // se.WellTyped τ}
 partial def TypedSExpr.eval (σ : SymbolicState) (hWFT : σ.WellFormedAndTyped) (se_τ : Σ τ, TypedSExpr τ) (hVars : se_τ.snd.val.vars ⊆ σ.dom := by decide) : Σ τ', TypedSExpr τ' :=
   match hse : se_τ.snd.val with
   | .expr (.var x) =>
-    if σ.get (x:=x) (hVars sorry) = ⋆
+    have hdom : x ∈ σ.dom := (hVars (by rw [hse]; simp_all [SExpr.vars, Expr.vars]))
+    if σ.get (x:=x) hdom = ⋆
      then Sigma.mk default ⟨(.expr (.var x)), Expr.WellTyped.var⟩
-     else sorry--σ.get (x:=x) _ (hWFT.wellTyped x _)
+     else
+       let res := σ.get (x:=x) hdom
+       Sigma.mk res.type ⟨res, res.IsWellTyped_type <| hWFT.wellTyped x hdom⟩
   | .expr (.val _) => se_τ
   | .expr (.binop op e₁ e₂) =>
-     let he₁ : e₁.WellTyped op.inType.fst := by
+     have he₁ : e₁.WellTyped op.inType.fst := by
        have hwt := se_τ.snd.property
        generalize hτ₁ : se_τ.fst = τ₁
        rw [hse, hτ₁] at hwt
        cases hwt
        case binop hfst hsnd => trivial
-     let he₂ : e₂.WellTyped op.inType.snd := by
+     have he₂ : e₂.WellTyped op.inType.snd := by
        have hwt := se_τ.snd.property
        generalize hτ₂ : se_τ.fst = τ₂
        rw [hse, hτ₂] at hwt
        cases hwt
        case binop hfst hsnd => trivial
-     match h₁ : eval σ hWFT (Sigma.mk op.inType.fst ⟨SExpr.expr e₁, he₁⟩) sorry, h₂ : eval σ hWFT (Sigma.mk op.inType.snd ⟨SExpr.expr e₂, he₂⟩) sorry  with
+    have hdom₁ : (SExpr.expr e₁).vars ⊆ σ.dom := by
+      rw [hse] at hVars
+      simp [Expr.vars, SExpr.vars] at hVars
+      exact hVars.1
+    have hdom₂ : (SExpr.expr e₂).vars ⊆ σ.dom := by
+      rw [hse] at hVars
+      simp [Expr.vars, SExpr.vars] at hVars
+      exact hVars.2
+     match h₁ : eval σ hWFT (Sigma.mk op.inType.fst ⟨SExpr.expr e₁, he₁⟩) hdom₁, h₂ : eval σ hWFT (Sigma.mk op.inType.snd ⟨SExpr.expr e₂, he₂⟩) hdom₂  with
     | Sigma.mk τ₁ ⟨.expr (@Expr.val τ₁' v₁), hwt₁⟩, Sigma.mk τ₂ ⟨.expr (@Expr.val τ₂' v₂), hwt₂⟩ =>
-      let hτ₁ : τ₁' = op.inType.fst := sorry
-      let hτ₂ : τ₂' = op.inType.snd := sorry
-      ⟨op.outType, SExpr.expr <| Expr.val <| op.eval (hτ₁ ▸ v₁) (hτ₂ ▸ v₂), sorry⟩
+      have hτ₁ : τ₁' = op.inType.fst := by sorry
+      have hτ₂ : τ₂' = op.inType.snd := by sorry
+      ⟨op.outType, SExpr.expr <| Expr.val <| op.eval (hτ₁ ▸ v₁) (hτ₂ ▸ v₂), (by simp [SExpr.WellTyped]; apply Expr.WellTyped.val)⟩
     | _, _ => se_τ
   | .star => Sigma.mk default ⟨.star, trivial⟩
 
 def SExpr.eval (σ : SymbolicState)  (se : SExpr) (hWFT : σ.WellFormedAndTyped := by decide) (hWT : se.IsWellTyped := by decide) (hVars : se.vars ⊆ σ.dom := by decide) : SExpr :=
   TypedSExpr.eval σ hWFT (Sigma.mk se.type ⟨se, se.IsWellTyped_type hWT⟩) hVars |>.2
+
+#eval SExpr.eval [(`x₀, SExpr.expr (Expr.binop .add `Y₀ 42)), (`Y₀, ⋆), (`w₀, 42), (`x₁, `Y₁), (`Y₁, ⋆)] (SExpr.expr `x₀)
 
 #eval SExpr.eval [(`x₀, SExpr.expr (Expr.binop .add `Y₀ 42)), (`Y₀, ⋆), (`w₀, 42), (`x₁, `Y₁), (`Y₁, ⋆)] (SExpr.expr (Expr.binop .add (Expr.binop .add `x₀ `Y₀) `Y₁))
 
