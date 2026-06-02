@@ -1,0 +1,10 @@
+name = "LAGC"
+version = "0.1.0"
+defaultTargets = ["lagc"]
+
+[[lean_lib]]
+name = "LAGC"
+
+[[lean_exe]]
+name = "lagc"
+root = "Main"
