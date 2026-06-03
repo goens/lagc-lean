@@ -277,10 +277,29 @@ theorem SExpr.IsWellTyped_type {se : SExpr} : se.IsWellTyped → se.WellTyped se
   case expr e => apply Expr.IsWellTyped_type h
   case star => trivial
 
+def SExpr.eval (σ : SymbolicState) : SExpr → SExpr
+  | .star => .star
+  | .expr (.val v) => .expr (.val v)
+  | .expr (.var x) => match σ.lookup x with
+    | .none => .expr (.var x)
+    | .some .star => .expr (.var x)
+    | .some se => se
+  | .expr (.binop op e₁ e₂) => match SExpr.eval σ e₁, SExpr.eval σ e₂ with
+    | .expr e₁', .expr e₂'  => match e₁', e₂' with
+      | @Expr.val τ₁ v₁, @Expr.val τ₂ v₂ =>
+        if h : τ₁ = op.inType.1 ∧ τ₂ = op.inType.2 then
+          .expr (.val (op.eval (h.1 ▸ v₁) (h.2 ▸ v₂)))
+        else
+          .expr (.binop op e₁ e₂)
+      | _, _ => .expr (.binop op e₁' e₂')
+    | _, _ => .expr (.binop op e₁ e₂)
 
+/-
 abbrev TypedSExpr τ := { se : SExpr // se.WellTyped τ}
 
-partial def TypedSExpr.eval (σ : SymbolicState) (hWFT : σ.WellFormedAndTyped) (se_τ : Σ τ, TypedSExpr τ) (hVars : se_τ.snd.val.vars ⊆ σ.dom := by decide) : Σ τ', TypedSExpr τ' :=
+partial def TypedSExpr.eval (σ : SymbolicState) (hWFT : σ.WellFormedAndTyped)
+  (se_τ : Σ τ, TypedSExpr τ) (hVars : se_τ.snd.val.vars ⊆ σ.dom := by decide) :
+  Σ τ', TypedSExpr τ' :=
   match hse : se_τ.snd.val with
   | .expr (.var x) =>
     have hdom : x ∈ σ.dom := (hVars (by rw [hse]; simp_all [SExpr.vars, Expr.vars]))
@@ -313,18 +332,15 @@ partial def TypedSExpr.eval (σ : SymbolicState) (hWFT : σ.WellFormedAndTyped) 
       exact hVars.2
      match h₁ : eval σ hWFT (Sigma.mk op.inType.fst ⟨SExpr.expr e₁, he₁⟩) hdom₁, h₂ : eval σ hWFT (Sigma.mk op.inType.snd ⟨SExpr.expr e₂, he₂⟩) hdom₂  with
     | Sigma.mk τ₁ ⟨.expr (@Expr.val τ₁' v₁), hwt₁⟩, Sigma.mk τ₂ ⟨.expr (@Expr.val τ₂' v₂), hwt₂⟩ =>
-      have hτ₁ : τ₁' = op.inType.fst := by sorry
-      have hτ₂ : τ₂' = op.inType.snd := by sorry
+      have hτ₁ : τ₁' = op.inType.fst := by sorry -- this is not true in general, since well-typed does not work with vars
+      have hτ₂ : τ₂' = op.inType.snd := by sorry -- this is not true in general, since well-typed does not work with vars
       ⟨op.outType, SExpr.expr <| Expr.val <| op.eval (hτ₁ ▸ v₁) (hτ₂ ▸ v₂), (by simp [SExpr.WellTyped]; apply Expr.WellTyped.val)⟩
     | _, _ => se_τ
   | .star => Sigma.mk default ⟨.star, trivial⟩
 
 def SExpr.eval (σ : SymbolicState)  (se : SExpr) (hWFT : σ.WellFormedAndTyped := by decide) (hWT : se.IsWellTyped := by decide) (hVars : se.vars ⊆ σ.dom := by decide) : SExpr :=
   TypedSExpr.eval σ hWFT (Sigma.mk se.type ⟨se, se.IsWellTyped_type hWT⟩) hVars |>.2
+-/
 
-#eval SExpr.eval [(`x₀, SExpr.expr (Expr.binop .add `Y₀ 42)), (`Y₀, ⋆), (`w₀, 42), (`x₁, `Y₁), (`Y₁, ⋆)] (SExpr.expr `x₀)
-
+-- Example 2.9
 #eval SExpr.eval [(`x₀, SExpr.expr (Expr.binop .add `Y₀ 42)), (`Y₀, ⋆), (`w₀, 42), (`x₁, `Y₁), (`Y₁, ⋆)] (SExpr.expr (Expr.binop .add (Expr.binop .add `x₀ `Y₀) `Y₁))
-
-
-variable (σ : SymbolicState) (hWFT : σ.WellFormedAndTyped) (e : Expr) (τ : ValType)
