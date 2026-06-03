@@ -95,6 +95,22 @@ inductive Expr.WellTyped : Expr → ValType → Prop
   | binop {op} {e₁ e₂} : WellTyped e₁ op.inType.1 → WellTyped e₂ op.inType.2 →
     WellTyped (.binop op e₁ e₂) op.outType
 
+/- Inversion lemmas, because Lean can't generate them automatically -/
+theorem Expr.WellTyped_var_inv {x τ τ'} : Expr.WellTyped (Expr.var (x, τ)) τ' → τ = τ' := by
+  intro hwt
+  cases hwt
+  case var => rfl
+
+theorem Expr.WellTyped_val_inv {τ τ'} {v : τ.semantics} : Expr.WellTyped (@Expr.val τ v) τ' → τ = τ' := by
+  intro hwt
+  cases hwt
+  case val => rfl
+
+theorem Expr.WellTyped_binop_inv {op e₁ e₂ τ} : Expr.WellTyped (.binop op e₁ e₂) τ → τ = op.outType ∧ WellTyped e₁ op.inType.1 ∧ WellTyped e₂ op.inType.2 := by
+  intro hwt
+  cases hwt
+  case binop h1 h2 => exact ⟨rfl, h1, h2⟩
+
 def Expr.decideWellTypedBool : Expr → ValType → Bool
   | .var (_, τ), τ' => τ == τ'
   | @Expr.val τ _, τ' => τ == τ'
@@ -141,7 +157,7 @@ def SExpr.type : SExpr → ValType
 def Expr.IsWellTyped : Expr → Prop := fun e => ∃ τ, e.WellTyped τ
 def SExpr.IsWellTyped : SExpr → Prop := fun se => ∃ τ, se.WellTyped τ
 
-theorem Expr.type_unique {τ τ'} (e : Expr) : e.WellTyped τ → e.WellTyped τ' →
+theorem Expr.type_unique {τ τ'} {e : Expr} : e.WellTyped τ → e.WellTyped τ' →
    τ = τ' := by
   intro hτ hτ'
   induction e <;> grind [Expr.WellTyped]
@@ -253,11 +269,32 @@ def SymbolicState.get (σ : SymbolicState) {x : Var} : x ∈ σ.dom → SExpr :=
     | .some se => se
     | .none => absurd hlookup (by obtain ⟨se, hse⟩ := SymbolicState.dom_some h; rw [hse]; simp)
 
-theorem SymbolicState.get_eq_lookup_some {σ : SymbolicState} {x : Var} {es : SExpr} {hdom : x ∈ σ.dom} :
-  σ.lookup x = some es → σ.get hdom = es := by
+theorem SymbolicState.update_dom_eq_cons (σ : SymbolicState) (x : Var) (se : SExpr) :
+  (σ[x ↦ se]).dom = x :: σ.dom := by
+    simp [SymbolicState.update, SymbolicState.dom]
+
+theorem SymbolicState.update_in_dom (σ : SymbolicState) (x : Var) (se : SExpr) :
+  x ∈ (σ[x ↦ se]).dom  := by
+    simp [SymbolicState.update, SymbolicState.dom]
+
+theorem SymbolicState.get_head (σ : SymbolicState) {x : Var} {se : SExpr} :
+  (σ.update x se).get (σ.update_in_dom x se) = se := by
+    grind [SymbolicState.update_dom_eq_cons, SymbolicState.update, SymbolicState.get]
+
+theorem SymbolicState.lookup_some_dom {σ : SymbolicState} {x : Var} {es : SExpr} :
+  σ.lookup x = some es → x ∈ σ.dom := by
     intro hlookup
-    simp [SymbolicState.get]
-    rw [hlookup]
+    simp [SymbolicState.dom]
+    exists es
+    apply List.lookup_eq_some_mem hlookup
+
+theorem SymbolicState.get_eq_lookup_some {σ : SymbolicState} {x : Var} {es : SExpr} :
+  (hlookup : σ.lookup x = some es) → σ.get (SymbolicState.lookup_some_dom hlookup) = es := by
+    induction σ generalizing x es
+    case nil => simp
+    case cons hd tl ih =>
+      have (x', e') := hd
+      by_cases hxx' : x = x' <;> simp [List.lookup, hxx'] <;> grind [SymbolicState.get]
 
 def SymbolicState.WellFormed (σ : SymbolicState) : Prop :=
   ∀ y, (hdom : y ∈ σ.dom) →  (∀ x ∈ (σ.get hdom).vars, x ∈ σ.symbolicVars)
@@ -332,6 +369,15 @@ def SExpr.eval (σ : SymbolicState) : SExpr → SExpr
       | _, _ => .expr (.binop op e₁' e₂')
     | _, _ => .expr (.binop op e₁ e₂)
 
+theorem SExpr.eval_binop_out {σ : SymbolicState} {op : BinOp} {e₁ e₂ : Expr} {τ} :
+  (SExpr.eval σ (.expr (.binop op e₁ e₂))).WellTyped τ → τ = op.outType := by
+    intro hwt
+    cases SExpr.eval σ e₁ <;> cases SExpr.eval σ e₂
+    case expr.expr e₁' e₂' =>
+      cases e₁' <;> cases e₂' <;> simp [SExpr.eval] at hwt
+      all_goals grind [Expr.WellTyped, SExpr.WellTyped]
+    all_goals grind [SExpr.eval, Expr.WellTyped, SExpr.WellTyped]
+
 abbrev TypedSExpr τ := { se : SExpr // se.WellTyped τ}
 /-
 partial def TypedSExpr.eval (σ : SymbolicState) (hWFT : σ.WellFormedAndTyped)
@@ -386,7 +432,7 @@ theorem eval_wellTyped {τ} {σ : SymbolicState} (hWFT : σ.WellFormedAndTyped) 
   (se.eval σ).WellTyped τ := by
     induction se
     case expr e =>
-      induction e
+      induction e generalizing τ
       case var vτ' =>
         simp [SExpr.WellTyped, SExpr.eval]
         cases hlookup : List.lookup vτ' σ
@@ -398,13 +444,67 @@ theorem eval_wellTyped {τ} {σ : SymbolicState} (hWFT : σ.WellFormedAndTyped) 
               simp [SymbolicState.dom]
               exists SExpr.expr e'
               exact List.lookup_eq_some_mem  hlookup
-            simp;
+            simp
             have hwt := hWFT.wellTyped vτ' hdom
-            simp [SymbolicState.get] at hwt
+            rw [SymbolicState.get_eq_lookup_some hlookup] at hwt
+            simp [SExpr.WellTyped] at hwt
+            suffices τ = vτ'.snd by rw [this]; exact hwt
+            simp [SExpr.WellTyped] at hWT
+            exact (Expr.WellTyped_var_inv hWT).symm
+          case star τ' =>
+            simp
+            have hdom : vτ' ∈ σ.dom := by
+              simp [SymbolicState.dom]
+              exists SExpr.star τ'
+              exact List.lookup_eq_some_mem  hlookup
+            have hwt := hWFT.wellTyped vτ' hdom
+            rw [SymbolicState.get_eq_lookup_some hlookup,  Expr.WellTyped_var_inv hWT] at hwt
+            simp [SExpr.WellTyped] at hwt
+            rw [← hwt]
+            suffices vτ'.snd = τ' by rw [← this]; exact Expr.WellTyped.var
+            induction hWFT <;>
+              grind only [SymbolicState.get, = List.lookup_eq_none_iff, SExpr.WellTyped]
+      case val τ' v =>
+        simp [SExpr.WellTyped, SExpr.eval]
+        suffices τ = τ' by rw [this]; apply Expr.WellTyped.val
+        exact Expr.WellTyped_val_inv hWT |>.symm
+      case binop op e₁ e₂ ih₁ ih₂ =>
+         have ⟨hout, h₁, h₂⟩ := Expr.WellTyped_binop_inv hWT
+         specialize ih₁ h₁
+         specialize ih₂ h₂
+         rw [hout]
+         cases he₁ : SExpr.eval σ e₁ <;> cases he₂ : SExpr.eval σ e₂
+         case expr.expr e₁' e₂' =>
+           cases hval₁ : e₁' <;> cases hval₂ : e₂'
+           case val.val τ₁ t₁ τ₂ t₂ =>
+             have hτ₁ : τ₁ = op.inType.fst := by
+               rw [he₁, hval₁] at ih₁
+               simp [SExpr.WellTyped] at ih₁
+               exact Expr.WellTyped_val_inv ih₁
+             have hτ₂ : τ₂ = op.inType.snd := by
+               rw [he₂, hval₂] at ih₂
+               simp [SExpr.WellTyped] at ih₂
+               exact Expr.WellTyped_val_inv ih₂
+             simp [SExpr.eval, he₁, he₂, hval₁, hval₂, hτ₁, hτ₂, SExpr.WellTyped]
+             apply Expr.WellTyped.val
+           all_goals
+             simp [SExpr.eval, he₁, he₂, hval₁, hval₂, SExpr.WellTyped]
+             rw [he₁, hval₁] at ih₁
+             rw [he₂, hval₂] at ih₂
+             apply Expr.WellTyped.binop ih₁ ih₂
+         case expr.star e₁' =>
+           simp [SExpr.eval, he₁, he₂, SExpr.WellTyped]
+           exact Expr.WellTyped.binop h₁ h₂
+         case star.expr e₂' =>
+           simp [SExpr.eval, he₁, he₂, SExpr.WellTyped]
+           exact Expr.WellTyped.binop h₁ h₂
+         case star.star =>
+           simp [SExpr.eval, he₁, he₂, SExpr.WellTyped]
+           exact Expr.WellTyped.binop h₁ h₂
+    case star τ' =>
+      simp [SExpr.WellTyped, SExpr.eval]
+      assumption
 
-
-
-   sorry
 
 abbrev BooleanExpr := { e : Expr // e.WellTyped ValType.bool }
 abbrev IntExpr := { e : Expr // e.WellTyped ValType.int }
