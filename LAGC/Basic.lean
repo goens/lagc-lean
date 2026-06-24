@@ -60,6 +60,8 @@ def Expr.toString : Expr → String
   | .binop op e₁ e₂ => toString e₁ ++ s!" {op} " ++ toString e₂
 
 instance : ToString Expr where toString := Expr.toString
+def Expr.isVal (e : Expr) : Prop :=
+  ∃ τ v, e = @Expr.val τ v
 
 -- I have a hucnch this is not what they meant, they probably want to add star as a constructor
 -- otherwise x + ⋆ is not an SExpr.
@@ -67,6 +69,20 @@ inductive SExpr
   | expr : Expr → SExpr
   | star : ValType → SExpr
  deriving DecidableEq
+
+def SExpr.isExpr (se : SExpr) : Prop :=
+  ∃ e, se = .expr e
+
+def SExpr.isVal (se : SExpr) : Prop :=
+  ∃ e, se = .expr e ∧ e.isVal
+
+def SExpr.isStar (se : SExpr) : Prop :=
+  ∃ τ, se = .star τ
+
+instance {se : SExpr} : Decidable se.isStar :=
+  match se with
+  | .expr _ => isFalse (by simp [SExpr.isStar])
+  | .star τ => isTrue (by exists τ)
 
 instance : ToString SExpr where toString
   | .expr e => e.toString
@@ -88,6 +104,11 @@ def SymbolicState.update : SymbolicState → Var → SExpr → SymbolicState
 
 notation σ "[" v " ↦ " se "]" => SymbolicState.update σ v se
 notation "⋆ " τ  => SExpr.star τ
+
+def SymbolicState.updateList (σ : SymbolicState) (updates : List (Var × SExpr)) :
+  SymbolicState := match updates with
+  | [] => σ
+  | (v, e) :: rest => SymbolicState.updateList (σ[v ↦ e]) rest
 
 inductive Expr.WellTyped : Expr → ValType → Prop
   | var {x} {τ} :  WellTyped (Expr.var (x, τ)) τ
@@ -206,13 +227,6 @@ instance (se : SExpr) : Decidable se.IsWellTyped :=
    | .expr e => inferInstanceAs (Decidable e.IsWellTyped)
    | .star τ => isTrue ⟨τ, rfl⟩
 
-def SymbolicState.symbolicVars : SymbolicState → List Var
-  | [] => []
-  | (v, se)::σ' => match se with
-    | .star _ => v :: (symbolicVars σ')
-    | _ => symbolicVars σ'
-
-
 #eval [1,2] ⊆ [1,2, 3] -- true
 #eval [2, 2, 2, 1, 2] ⊆ [1,2, 3] --true
 #eval [2, 2, 2, 1, 2] ⊆ [2, 3] --false
@@ -235,7 +249,7 @@ instance : DecidableRel SymbolicState.IsExtension :=
     | true => isTrue ((SymbolicState.decideIsExtensionBool_correct σ σ').mp h)
     | false => isFalse (by grind [SymbolicState.decideIsExtensionBool_correct])
 
- instance : HasSubset SymbolicState where
+instance : HasSubset SymbolicState where
    Subset := SymbolicState.IsExtension
 
 instance {n} : OfNat ValType.int.semantics n where
@@ -269,6 +283,15 @@ def SymbolicState.get (σ : SymbolicState) {x : Var} : x ∈ σ.dom → SExpr :=
     | .some se => se
     | .none => absurd hlookup (by obtain ⟨se, hse⟩ := SymbolicState.dom_some h; rw [hse]; simp)
 
+def SymbolicState.vals : SymbolicState → List SExpr := fun σ =>
+  σ.dom.attach.map (fun ⟨_, hdom⟩ => σ.get hdom)
+
+-- Need to do it this way, otherwise [x ↦ e, x ↦ *] would still have x as a symbolic var.
+def SymbolicState.symbolicVars : SymbolicState → List Var := fun σ =>
+   let res := σ.dom.attach.filter
+     (fun xdom : { x : Var // x ∈ σ.dom} => decide (σ.get xdom.property).isStar)
+   res.map Subtype.val
+
 theorem SymbolicState.update_dom_eq_cons (σ : SymbolicState) (x : Var) (se : SExpr) :
   (σ[x ↦ se]).dom = x :: σ.dom := by
     simp [SymbolicState.update, SymbolicState.dom]
@@ -277,8 +300,23 @@ theorem SymbolicState.update_in_dom (σ : SymbolicState) (x : Var) (se : SExpr) 
   x ∈ (σ[x ↦ se]).dom  := by
     simp [SymbolicState.update, SymbolicState.dom]
 
+theorem SymbolicState.dom_update_dom_cons {σ : SymbolicState} {x x' : Var} {se : SExpr} :
+  (hdom : x' ∈ σ.dom) → x ≠ x' → (σ.update x se).dom = x :: σ.dom := by
+    intro hdom
+    grind [SymbolicState.update_dom_eq_cons, SymbolicState.update, SymbolicState.dom]
+
+theorem SymbolicState.dom_in_update_dom {σ : SymbolicState} {x x' : Var} {se : SExpr} :
+  (hdom : x' ∈ σ.dom) → x' ∈ (σ.update x se).dom := by
+    intro hdom
+    grind [SymbolicState.update_dom_eq_cons, SymbolicState.update, SymbolicState.dom]
+
 theorem SymbolicState.get_head (σ : SymbolicState) {x : Var} {se : SExpr} :
   (σ.update x se).get (σ.update_in_dom x se) = se := by
+    grind [SymbolicState.update_dom_eq_cons, SymbolicState.update, SymbolicState.get]
+
+theorem SymbolicState.get_tail {σ : SymbolicState} {x x' : Var} (se : SExpr) :
+  (hdom : x' ∈ σ.dom) → x ≠ x' → (σ.update x se).get (σ.dom_in_update_dom hdom) = σ.get hdom := by
+    intro hdom
     grind [SymbolicState.update_dom_eq_cons, SymbolicState.update, SymbolicState.get]
 
 theorem SymbolicState.lookup_some_dom {σ : SymbolicState} {x : Var} {es : SExpr} :
@@ -287,6 +325,56 @@ theorem SymbolicState.lookup_some_dom {σ : SymbolicState} {x : Var} {es : SExpr
     simp [SymbolicState.dom]
     exists es
     apply List.lookup_eq_some_mem hlookup
+
+theorem SymbolicState.lookup_some_star_symbolic_var {τ : ValType} {σ : SymbolicState}
+  {x : Var} : σ.lookup x = some (.star τ) → x ∈ σ.symbolicVars := by
+    intro hlookup
+    induction σ generalizing τ
+    case nil =>  simp at hlookup
+    case cons hd tl ih =>
+      simp [SymbolicState.symbolicVars]
+      cases hhdval : hd.snd
+      case expr e =>
+         let (hdvar, hdval) := hd
+         simp_all
+         by_cases hdvar = x
+         case pos hx => simp [hx, List.lookup] at hlookup
+         case neg hx =>
+           have hxbool : (x == hdvar) = false := by grind
+           simp [List.lookup, hxbool] at hlookup
+           specialize ih hlookup
+           simp [symbolicVars] at ih
+           obtain ⟨hdom, ihτ'⟩ := ih
+           have hdomcons : x ∈ dom ((hdvar, SExpr.expr e) :: tl) := by solve_by_elim
+           exists hdomcons
+           have htail := SymbolicState.get_tail (SExpr.expr e) hdom hx
+           simp [SymbolicState.update] at htail
+           rw [htail]
+           assumption
+      case star τ' =>
+        let (hdvar, hdval) := hd
+        by_cases (x = hdvar)
+        case pos h => grind only [= List.lookup_cons, dom, = List.map_cons, = List.mem_cons, get, SExpr.isStar]
+        case neg h =>
+          have hxbool : (x == hdvar) = false := by grind
+          simp [List.lookup, hxbool] at hlookup
+          grind only [dom, symbolicVars, = List.mem_map, = List.map_cons, = List.mem_cons, get,
+            SExpr.isStar, = List.lookup_cons, = List.lookup_eq_none_iff]
+
+theorem SymbolicState.symbolic_var_lookup_some_star {σ : SymbolicState}
+  {x : Var} :  x ∈ σ.symbolicVars → ∃ τ, σ.lookup x = some (.star τ) := by
+    intro hsymbolic
+    induction σ
+    case nil => grind only [symbolicVars, dom, = List.map_nil, = List.attach_nil, = List.filter_nil, ← List.not_mem_nil]
+    case cons head tail ih =>
+      cases hhd : head.snd
+      case expr =>
+        simp [symbolicVars] at hsymbolic
+        grind only [dom, = List.mem_map, get, SExpr.isStar, = List.lookup_eq_none_iff]
+      case star τ =>
+        grind only [symbolicVars, dom, = List.mem_map, = List.lookup_cons, = List.map_cons,
+          = List.attach_cons, = List.filter_cons, get, = List.lookup_eq_none_iff, = List.mem_filter,
+          SExpr.isStar]
 
 theorem SymbolicState.get_eq_lookup_some {σ : SymbolicState} {x : Var} {es : SExpr} :
   (hlookup : σ.lookup x = some es) → σ.get (SymbolicState.lookup_some_dom hlookup) = es := by
@@ -298,6 +386,53 @@ theorem SymbolicState.get_eq_lookup_some {σ : SymbolicState} {x : Var} {es : SE
 
 def SymbolicState.WellFormed (σ : SymbolicState) : Prop :=
   ∀ y, (hdom : y ∈ σ.dom) →  (∀ x ∈ (σ.get hdom).vars, x ∈ σ.symbolicVars)
+
+-- This was missing in the paper as an additional condition for wellformedness
+def SExpr.ReducedIn (se : SExpr) (σ : SymbolicState) : Prop := match se with
+  | .star _ => True
+  | .expr (.val _) => True
+  | .expr (.var x) => ∃ se, σ.lookup x = some se ∧ se.isStar
+  | .expr (.binop _ e₁ e₂) => ReducedIn (.expr e₁) σ ∧ ReducedIn (.expr e₂) σ
+
+def SymbolicState.Reduced (σ : SymbolicState) : Prop :=
+  ∀ se, se ∈ σ.vals → se.ReducedIn σ
+
+def SExpr.decide_ReducedInBool (se : SExpr) (σ : SymbolicState) : Bool := match se with
+  | .star _ => true
+  | .expr (.val _) => true
+  | .expr (.var x) => match σ.lookup x with
+    | .none => false
+    | .some se => se.isStar
+  | .expr (.binop _ e₁ e₂) => (SExpr.decide_ReducedInBool (.expr e₁) σ && SExpr.decide_ReducedInBool (.expr e₂) σ)
+
+theorem SExpr.decide_ReducedInBool_correct {se : SExpr} {σ : SymbolicState} :
+  SExpr.decide_ReducedInBool se σ = true ↔ se.ReducedIn σ := by
+    constructor
+    · intro hse
+      fun_induction decide_ReducedInBool se σ
+      all_goals grind [SExpr.ReducedIn, SExpr.decide_ReducedInBool]
+    · intro hse
+      fun_induction SExpr.ReducedIn se σ
+      all_goals grind [SExpr.ReducedIn, SExpr.decide_ReducedInBool]
+
+instance {se : SExpr} {σ : SymbolicState} : Decidable (se.ReducedIn σ) :=
+  match h : SExpr.decide_ReducedInBool se σ with
+    | true => isTrue (SExpr.decide_ReducedInBool_correct.mp h)
+    | false => isFalse (by grind [SExpr.decide_ReducedInBool_correct])
+
+def SymbolicState.decide_ReducedBool (σ : SymbolicState) : Bool :=
+  σ.vals.all (fun se => SExpr.decide_ReducedInBool se σ)
+
+theorem SymbolicState.decide_ReducedBool_correct (σ : SymbolicState) :
+  σ.decide_ReducedBool = true ↔ σ.Reduced := by
+    constructor
+    · grind [SymbolicState.Reduced, SymbolicState.decide_ReducedBool, SExpr.decide_ReducedInBool_correct]
+    · grind [SymbolicState.Reduced, SymbolicState.decide_ReducedBool, SExpr.decide_ReducedInBool_correct]
+
+instance (σ : SymbolicState) : Decidable σ.Reduced :=
+  match h : σ.decide_ReducedBool with
+    | true => isTrue ((SymbolicState.decide_ReducedBool_correct σ).mp h)
+    | false => isFalse (by grind [SymbolicState.decide_ReducedBool_correct])
 
 def SymbolicState.decideWellFormedBool (σ : SymbolicState) : Bool :=
   σ.dom.attach.all (fun ⟨_,hdom⟩ ↦ (σ.get hdom).vars.all (· ∈ σ.symbolicVars))
@@ -322,9 +457,28 @@ instance {n} : OfNat SExpr n where ofNat := SExpr.expr <| @Expr.val .int (Int.of
 -- Example 2.7
 #eval SymbolicState.WellFormed [(`x₀, SExpr.expr (Expr.binop .add `Y₀ 42)), (`Y₀, ⋆ .int), (`w₀, 42), (`x₁, `Y₁), (`Y₁, ⋆ .int)]
 
+structure SymbolicState.WellFormedAmmended (σ : SymbolicState) : Prop where
+  wellFormed : σ.WellFormed
+  wellTyped : ∀ xτ : Var, (hx : xτ ∈ σ.dom) → (σ.get hx).WellTyped xτ.2
+  reduced : σ.Reduced
+
 structure SymbolicState.Concrete (σ : SymbolicState) : Prop  where
-  wf : σ.WellFormed
+  wf : σ.WellFormedAmmended
   noSymbolic : σ.symbolicVars = []
+
+theorem SymbolicState.wf_lookup_lookup {σ : SymbolicState} {x x' : Var}
+  {se : SExpr} : σ.WellFormed → σ.lookup x = some (.expr <| .var x') →
+  σ.lookup x' = some se  → se.isStar := by
+    intro hwf hlookup1 hlookup2
+    cases se
+    case star τ => exists τ
+    case expr e =>
+      have hdom : x ∈ σ.dom := SymbolicState.lookup_some_dom hlookup1
+      specialize hwf x hdom x'
+      rw [SymbolicState.get_eq_lookup_some hlookup1] at hwf
+      simp [SExpr.vars, Expr.vars] at hwf
+      have ⟨_, hlookupstar⟩ := SymbolicState.symbolic_var_lookup_some_star hwf
+      simp [hlookup2] at hlookupstar
 
 def BinOp.eval (op : BinOp) (v₁ : op.inType.1.semantics) (v₂ : op.inType.2.semantics) : op.outType.semantics := match op with
    | .eq => v₁ == v₂
@@ -336,9 +490,6 @@ def BinOp.eval (op : BinOp) (v₁ : op.inType.1.semantics) (v₂ : op.inType.2.s
    | .sub => Int.sub v₁ v₂
    | .mul => Int.mul v₁ v₂
 
-structure SymbolicState.WellFormedAndTyped (σ : SymbolicState) : Prop where
-  wellFormed : σ.WellFormed
-  wellTyped : ∀ xτ : Var, (hx : xτ ∈ σ.dom) → (σ.get hx).WellTyped xτ.2
 
 def SymbolicState.decideWellTypedBool (σ : SymbolicState) : Bool :=
   σ.dom.attach.all (fun ⟨xτ, hx⟩ => (σ.get hx).WellTyped xτ.2)
@@ -428,7 +579,7 @@ def SExpr.eval (σ : SymbolicState)  (se : SExpr) (hWFT : σ.WellFormedAndTyped 
 -- Example 2.9
 #eval SExpr.eval [(`x₀, SExpr.expr (Expr.binop .add `Y₀ 42)), (`Y₀, ⋆ .int), (`w₀, 42), (`x₁, `Y₁), (`Y₁, ⋆ .int)] (SExpr.expr (Expr.binop .add (Expr.binop .add `x₀ `Y₀) `Y₁))
 
-theorem eval_wellTyped {τ} {σ : SymbolicState} (hWFT : σ.WellFormedAndTyped) (se : SExpr) (hWT : se.WellTyped τ) :
+theorem eval_wellTyped {τ} {σ : SymbolicState} (hWFT : σ.WellFormedAmmended) (se : SExpr) (hWT : se.WellTyped τ) :
   (se.eval σ).WellTyped τ := by
     induction se
     case expr e =>
@@ -505,8 +656,62 @@ theorem eval_wellTyped {τ} {σ : SymbolicState} (hWFT : σ.WellFormedAndTyped) 
       simp [SExpr.WellTyped, SExpr.eval]
       assumption
 
+def Expr.eval (σ : SymbolicState) : Expr → SExpr := fun e => SExpr.eval σ (.expr e)
 
 abbrev BooleanExpr := { e : Expr // e.WellTyped ValType.bool }
 abbrev IntExpr := { e : Expr // e.WellTyped ValType.int }
 
+-- Note: I think this is wrong, it's missing a condition, not going to spend more time on it for now.
+/-
+theorem BooleanExpr.concrete_eval_val {σ : SymbolicState} (hconcrete : σ.Concrete)
+   (e : BooleanExpr) (hvars : e.val.vars ⊆ σ.dom) : (e.val.eval σ).isVal := by
+     have ⟨e', hbool⟩ := e
+     simp [Expr.eval]
+     generalize hse : SExpr.expr e' = se
+     fun_induction SExpr.eval σ se
+     case case1 => contradiction
+     case case2 => grind [SExpr.isVal, Expr.isVal]
+     case case3 x hlookup =>
+       simp  at hse
+       have hdom : x ∈ σ.dom := by
+         apply hvars
+         simp [hse, Expr.vars]
+       have ⟨_, hcontra⟩ := SymbolicState.dom_some hdom
+       simp [hcontra] at hlookup
+     case case4 vτ τ' hlookup =>
+       have hconcrete' := hconcrete.noSymbolic
+       have hcontra := SymbolicState.lookup_some_star_symbolic_var hlookup
+       simp [hconcrete'] at hcontra
+     case case5 xτ' se' ih hlookup =>
+      have hdomxτ' : xτ' ∈ σ.dom := by grind [= Expr.vars, = SymbolicState.dom]
+      cases hse' : se'
+      case star _ => solve_by_elim
+      case expr e'' =>
+        cases he'' : e''
+        case var xτ'' =>
+          subst hse'
+          subst he''
+          have hse'star : se'.isStar := by
+            apply σ.wf_lookup_lookup hconcrete.wf.wellFormed hse hlookup
+          -- contradiction to Concrete
+          have hxτ'symbolic : xτ' ∈ σ.symbolicVars := by
+            simp [SymbolicState.symbolicVars]
+            exists hdomxτ'
+            grind [= Expr.vars, = SymbolicState.dom, = SExpr.isStar]
+          grind [= Expr.vars, = SymbolicState.dom, = SExpr.isStar, = SymbolicState.symbolicVars,
+            = SExpr.isVal]
+
+        case val => simp [SExpr.isVal, Expr.isVal]
+        case binop op e₁ e₂ =>
+          have hreduced := hconcrete.wf.reduced (SExpr.expr (Expr.binop op e₁ e₂))
+
+     case case6  op e₁ e₂ τ₁ val₁ τ₂ val₂ hτs he₁ he₂ ih₁ ih₂ =>
+       grind only [SExpr.isVal, Expr.isVal]
+     case case7 op e₁ e₂ τ₁ val₁ τ₂ se₂ hτs he₁ ih₁ ih₂ fao =>
+       sorry
+     case case8 op e₁ e₂  hτs he₁ ih₁ ih₂ =>
+      sorry
+     case case9 op e₁  =>
+      sorry
+-/
 end LAGC
